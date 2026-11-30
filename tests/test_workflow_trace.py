@@ -189,3 +189,48 @@ def test_failing_to_list_jobs_still_sends_the_commit_trace(
     )
     # Only the commit trace made it
     responses.assert_call_count(ENVELOPE_URL, 1)
+
+
+@responses.activate
+def test_failing_commit_trace_still_sends_the_workflow_trace(
+    monkeypatch: pytest.MonkeyPatch,
+    github_app: None,
+    commit_webhook_payload: dict[str, Any],
+    jobs: dict[str, Any],
+) -> None:
+    monkeypatch.setenv("COMMIT_TRACES_ENABLED", "true")
+    monkeypatch.setenv("WORKFLOW_TRACES_ORGS", "getsentry")
+    workflow_run = commit_webhook_payload["workflow_run"]
+
+    responses.get(
+        "https://api.github.com/repos/getsentry/sentry/actions/runs",
+        body=requests.ReadTimeout(),
+    )
+    responses.get(_run_jobs_url(workflow_run), json=jobs)
+    responses.post(ENVELOPE_URL)
+
+    reason, http_code = WebAppHandler().handle_event(
+        data=commit_webhook_payload, headers={"X-GitHub-Event": "workflow_run"}
+    )
+
+    assert (reason, http_code) == (
+        "The request to api.github.com failed with a network error.",
+        200,
+    )
+    # Only the workflow trace made it
+    responses.assert_call_count(ENVELOPE_URL, 1)
+
+
+def test_redelivered_workflow_run_gets_the_same_event_id(
+    workflow_run: dict[str, Any], jobs: dict[str, Any]
+) -> None:
+    first = _generate_workflow_trace(workflow_run, jobs)
+    second = _generate_workflow_trace(workflow_run, jobs)
+    assert first is not None and second is not None
+    assert first["event_id"] == second["event_id"]
+    assert first["event_id"] != first["contexts"]["trace"]["trace_id"]
+
+    workflow_run["run_attempt"] += 1
+    rerun = _generate_workflow_trace(workflow_run, jobs)
+    assert rerun is not None
+    assert rerun["event_id"] != first["event_id"]
