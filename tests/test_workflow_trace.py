@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+import requests
 import responses
 
 from src.github_sdk import _generate_workflow_trace
@@ -74,6 +75,13 @@ def test_workflow_trace(
     )
 
 
+def test_workflow_trace_skips_runs_whose_jobs_were_all_skipped(
+    workflow_run: dict[str, Any], skipped_workflow: dict[str, Any]
+) -> None:
+    jobs = {"total_count": 1, "jobs": [skipped_workflow]}
+    assert _generate_workflow_trace(workflow_run, jobs) is None
+
+
 def test_workflow_trace_skips_runs_with_more_jobs_than_a_page(
     workflow_run: dict[str, Any], jobs: dict[str, Any]
 ) -> None:
@@ -111,19 +119,8 @@ def test_workflow_traces_are_opt_in_per_org(
     assert reason == "Workflow run traces are not enabled."
 
 
-@responses.activate
-def test_failed_workflow_run_sends_workflow_trace(
-    monkeypatch: pytest.MonkeyPatch,
-    gh_app_env: None,
-    commit_webhook_payload: dict[str, Any],
-    commit_runs: dict[str, Any],
-    jobs: dict[str, Any],
-) -> None:
-    monkeypatch.setenv("COMMIT_TRACES_ENABLED", "true")
-    monkeypatch.setenv("WORKFLOW_TRACES_ORGS", "other-org, getsentry")
-    workflow_run = commit_webhook_payload["workflow_run"]
-    workflow_run["conclusion"] = "failure"
-
+@pytest.fixture
+def github_app(gh_app_env: None) -> None:
     responses.post(
         "https://api.github.com/app/installations/1/access_tokens",
         json={"token": "irrelevant"},
@@ -133,6 +130,21 @@ def test_failed_workflow_run_sends_workflow_trace(
         SENTRY_CONFIG_API_URL.replace("{owner}", "getsentry"),
         json=sentry_config_response(DSN),
     )
+
+
+@responses.activate
+def test_failed_workflow_run_sends_workflow_trace(
+    monkeypatch: pytest.MonkeyPatch,
+    github_app: None,
+    commit_webhook_payload: dict[str, Any],
+    commit_runs: dict[str, Any],
+    jobs: dict[str, Any],
+) -> None:
+    monkeypatch.setenv("COMMIT_TRACES_ENABLED", "true")
+    monkeypatch.setenv("WORKFLOW_TRACES_ORGS", "other-org, getsentry")
+    workflow_run = commit_webhook_payload["workflow_run"]
+    workflow_run["conclusion"] = "failure"
+
     jobs_url = responses.get(_run_jobs_url(workflow_run), json=jobs)
     runs_url = responses.get(
         "https://api.github.com/repos/getsentry/sentry/actions/runs", json=commit_runs
@@ -147,4 +159,33 @@ def test_failed_workflow_run_sends_workflow_trace(
     assert jobs_url.call_count == 1
     # A failed run can't turn the commit green
     assert runs_url.call_count == 0
+    responses.assert_call_count(ENVELOPE_URL, 1)
+
+
+@responses.activate
+def test_failing_to_list_jobs_still_sends_the_commit_trace(
+    monkeypatch: pytest.MonkeyPatch,
+    github_app: None,
+    commit_webhook_payload: dict[str, Any],
+    commit_runs: dict[str, Any],
+) -> None:
+    monkeypatch.setenv("COMMIT_TRACES_ENABLED", "true")
+    monkeypatch.setenv("WORKFLOW_TRACES_ORGS", "getsentry")
+    workflow_run = commit_webhook_payload["workflow_run"]
+
+    responses.get(_run_jobs_url(workflow_run), body=requests.ReadTimeout())
+    responses.get(
+        "https://api.github.com/repos/getsentry/sentry/actions/runs", json=commit_runs
+    )
+    responses.post(ENVELOPE_URL)
+
+    reason, http_code = WebAppHandler().handle_event(
+        data=commit_webhook_payload, headers={"X-GitHub-Event": "workflow_run"}
+    )
+
+    assert (reason, http_code) == (
+        "The request to api.github.com failed with a network error.",
+        200,
+    )
+    # Only the commit trace made it
     responses.assert_call_count(ENVELOPE_URL, 1)

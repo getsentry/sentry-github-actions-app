@@ -89,12 +89,14 @@ class WebAppHandler:
             elif not self.dry_run:
 
                 def send(client: GithubClient, config: OrgConfig) -> None:
-                    if workflow_traces:
-                        client.send_workflow_trace(data["workflow_run"])
+                    # Commit traces go first, so a failure in the opt-in workflow
+                    # trace (e.g. listing the run's jobs times out) can't lose them
                     if commit_traces_enabled():
                         client.send_commit_trace(
                             data["workflow_run"], config.commit_workflows
                         )
+                    if workflow_traces:
+                        client.send_workflow_trace(data["workflow_run"])
 
                 reason, http_code = self._send(event, data, send)
         else:
