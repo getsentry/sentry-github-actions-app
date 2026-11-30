@@ -4,11 +4,12 @@ updates:
     directory: /
     # Dependabot has no security updates for Docker, and base images are pinned by
     # digest, so OS security fixes only reach the image through these version
-    # updates. Check monthly and bump every image in one PR to keep PRs rare. The
-    # weekly image scan (.github/workflows/image-scan.yml) flags a fixable high or
-    # critical CVE sooner; bump that image by hand then.
+    # updates. Check weekly, so those fixes usually land without a hand bump, and
+    # bump every image in one PR to keep PRs few. The weekly image scan
+    # (.github/workflows/image-scan.yml) flags a fixable high or critical CVE
+    # that the cooldown below still holds back; bump that image by hand then.
     schedule:
-      interval: monthly
+      interval: weekly
     # Wait a week after a release, so a compromised or broken one is likely
     # caught before Dependabot proposes it.
     cooldown:
