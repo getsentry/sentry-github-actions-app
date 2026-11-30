@@ -130,9 +130,11 @@ class GithubClient:
         transaction["contexts"]["trace"]["data"] = meta["data"]
         # The transaction starts when a runner picks the job up, so the time the
         # job waited for a runner is only in this measurement
-        transaction["measurements"] = {
-            "queue_time": {"value": _queue_time_ms(job), "unit": "millisecond"}
-        }
+        queue_time = _queue_time_ms(job)
+        if queue_time is not None:
+            transaction["measurements"] = {
+                "queue_time": {"value": queue_time, "unit": "millisecond"}
+            }
 
         # Transactions have name, spans don't.
         transaction["contexts"]["trace"]["op"] = job["name"]
@@ -354,9 +356,17 @@ def _parse_ts(ts: str) -> datetime:
     return datetime.strptime(ts, "%Y-%m-%dT%H:%M:%SZ")
 
 
-def _queue_time_ms(job: dict[str, Any]) -> float:
-    # From the job being queued until a runner started it
+def _queue_time_ms(job: dict[str, Any]) -> float | None:
+    # From the job being queued until a runner started it. Deliveries from before
+    # GitHub added `created_at` (Feb 2023) don't have it
+    if "created_at" not in job:
+        return None
     queued = _parse_ts(job["started_at"]) - _parse_ts(job["created_at"])
+    # Re-running failed jobs copies the jobs that passed into the new attempt: they
+    # get the re-run's `created_at` but keep the first attempt's `started_at`, so
+    # they never waited for a runner. Relay keeps negative custom measurements.
+    if queued.total_seconds() < 0:
+        return None
     return queued.total_seconds() * 1000
 
 
