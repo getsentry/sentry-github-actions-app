@@ -28,6 +28,10 @@ _config_cache: TTLCache[tuple[int | None, str], OrgConfig] = TTLCache(
 _config_cache_lock = threading.Lock()
 
 
+class MissingConfig(Exception):
+    """The org has no .sentry/sentry_config.ini that its installation can read."""
+
+
 class OrgConfig(NamedTuple):
     dsn: str
     # Workflow files (e.g. `backend.yml`) that have to pass for a commit to be green.
@@ -70,6 +74,9 @@ def _fetch_config(org: str, token: str | None) -> OrgConfig:
 
     # - Get meta about sentry_config.ini file
     resp = requests.get(api_url, headers=headers, timeout=REQUEST_TIMEOUT)
+    # GitHub also sends a 404 when the installation can't read the .sentry repo
+    if resp.status_code == 404:
+        raise MissingConfig(f"{org} has no .sentry/sentry_config.ini the app can read")
     resp.raise_for_status()
     meta: dict[str, Any] = resp.json()
 

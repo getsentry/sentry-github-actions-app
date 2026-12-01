@@ -21,6 +21,7 @@ from .github_sdk import GITHUB_API_URL
 from .github_sdk import GithubClient
 from src.sentry_config import fetch_config_for_github_org
 from src.sentry_config import GITHUB_OWNER_PATTERN
+from src.sentry_config import MissingConfig
 from src.sentry_config import OrgConfig
 
 LOGGING_LEVEL = os.environ.get("LOGGING_LEVEL", logging.INFO)
@@ -28,6 +29,10 @@ logger = logging.getLogger(__name__)
 logger.setLevel(LOGGING_LEVEL)
 
 GITHUB_REPO_NAME_PATTERN = re.compile(r"[A-Za-z0-9._-]+")
+# Responses from GitHub or the org's Sentry project that only the org or the remote
+# end can fix, by the metric they're counted under. Anyone can install the app, so
+# reporting them would let one org flood the app's own Sentry project.
+REFUSED_STATUSES = {403: "forbidden", 429: "rate_limited"}
 
 # Flask's request headers, or a dict in tests
 WebhookHeaders = Mapping[str, str] | Headers
@@ -131,16 +136,24 @@ class WebAppHandler:
             logger.warning("%s has an invalid DSN in its sentry_config.ini: %s", org, e)
             metrics.count("invalid_dsn", 1, attributes={"owner": org})
             return "The DSN in the org's .sentry/sentry_config.ini is invalid.", 200
+        except MissingConfig as e:
+            # The org installed the app without setting it up, so it's up to the org
+            logger.warning("%s", e)
+            metrics.count("missing_config", 1, attributes={"owner": org})
+            return "The org has no .sentry/sentry_config.ini the app can read.", 200
         except requests.HTTPError as e:
-            if e.response is None or e.response.status_code != 403:
+            if e.response is None or e.response.status_code not in REFUSED_STATUSES:
                 raise
             # GitHub or the org's Sentry project refused us (e.g. a suspended
             # installation, a disabled DSN, or a rate limit). It's up to the org or
             # the remote end, so this isn't an error on our end.
+            status = e.response.status_code
             host = urlsplit(e.response.url).hostname or ""
-            logger.warning("%s got a 403 from %s: %s", org, host, e)
-            metrics.count("forbidden", 1, attributes={"owner": org, "host": host})
-            return f"{host} refused the request with a 403.", 200
+            logger.warning("%s got a %s from %s: %s", org, status, host, e)
+            metrics.count(
+                REFUSED_STATUSES[status], 1, attributes={"owner": org, "host": host}
+            )
+            return f"{host} refused the request with a {status}.", 200
         except (requests.ConnectionError, requests.Timeout) as e:
             # A timeout, reset, or TLS failure talking to GitHub or the org's Sentry
             # project. The trace is lost either way, and there's nothing to fix on our

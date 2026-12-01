@@ -9,6 +9,7 @@ from requests import HTTPError
 
 from src.sentry_config import fetch_config_for_github_org
 from src.sentry_config import fetch_dsn_for_github_org
+from src.sentry_config import MissingConfig
 from src.sentry_config import SENTRY_CONFIG_API_URL as api_url
 from tests.helpers import sentry_config_response
 
@@ -68,7 +69,7 @@ def test_dsn_is_cached_per_installation_and_org(
 
     # Another installation has to be able to read the org's config itself
     mocked_responses.replace(responses.GET, org_api_url, status=404)
-    with pytest.raises(HTTPError):
+    with pytest.raises(MissingConfig):
         fetch_dsn_for_github_org(org, "token_4", 2)
 
 

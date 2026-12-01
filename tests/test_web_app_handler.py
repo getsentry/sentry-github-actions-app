@@ -138,6 +138,7 @@ ENVELOPE_URL = "https://random.ingest.sentry.io/api/1234/envelope/"
 
 @responses.activate
 @mock.patch("src.web_app_handler.metrics")
+@pytest.mark.parametrize("status,metric", ((403, "forbidden"), (429, "rate_limited")))
 @pytest.mark.parametrize(
     "forbidden_url,host",
     (
@@ -150,8 +151,10 @@ ENVELOPE_URL = "https://random.ingest.sentry.io/api/1234/envelope/"
         (ENVELOPE_URL, "random.ingest.sentry.io"),
     ),
 )
-def test_forbidden_is_a_warning(
+def test_refused_is_a_warning(
     mock_metrics: MagicMock,
+    status: int,
+    metric: str,
     forbidden_url: str,
     host: str,
     gh_app_env: None,
@@ -173,7 +176,7 @@ def test_forbidden_is_a_warning(
         if forbidden_url in (ACCESS_TOKENS_URL, ENVELOPE_URL)
         else responses.GET
     )
-    responses.replace(method, forbidden_url, status=403)
+    responses.replace(method, forbidden_url, status=status)
 
     reason, http_code = WebAppHandler().handle_event(
         data={
@@ -188,17 +191,54 @@ def test_forbidden_is_a_warning(
         headers={"X-GitHub-Event": "workflow_job"},
     )
 
-    assert reason == f"{host} refused the request with a 403."
+    assert reason == f"{host} refused the request with a {status}."
     assert http_code == 200
     # Errors get reported to Sentry; warnings don't
     assert [r.levelname for r in caplog.records] == ["WARNING"]
     assert (
         caplog.records[0]
         .getMessage()
-        .startswith(f"getsentry got a 403 from {host}: 403 Client Error")
+        .startswith(f"getsentry got a {status} from {host}: {status} Client Error")
     )
     mock_metrics.count.assert_called_once_with(
-        "forbidden", 1, attributes={"owner": "getsentry", "host": host}
+        metric, 1, attributes={"owner": "getsentry", "host": host}
+    )
+
+
+@responses.activate
+@mock.patch("src.web_app_handler.metrics")
+def test_missing_config_is_a_warning(
+    mock_metrics: MagicMock,
+    gh_app_env: None,
+    jobA_job: dict[str, Any],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    responses.post(ACCESS_TOKENS_URL, json={"token": "irrelevant"})
+    responses.delete("https://api.github.com/installation/token")
+    # e.g. the org installed the app without creating its .sentry repo
+    responses.get(CONFIG_URL, status=404)
+
+    reason, http_code = WebAppHandler().handle_event(
+        data={
+            "action": "completed",
+            "installation": {"id": 1},
+            "repository": {
+                "full_name": "getsentry/sentry",
+                "owner": {"login": "getsentry"},
+            },
+            "workflow_job": jobA_job,
+        },
+        headers={"X-GitHub-Event": "workflow_job"},
+    )
+
+    assert reason == "The org has no .sentry/sentry_config.ini the app can read."
+    assert http_code == 200
+    # Errors get reported to Sentry; warnings don't
+    assert [(r.levelname, r.getMessage()) for r in caplog.records] == [
+        ("WARNING", "getsentry has no .sentry/sentry_config.ini the app can read")
+    ]
+    mock_metrics.count.assert_called_once_with(
+        "missing_config", 1, attributes={"owner": "getsentry"}
     )
 
 
