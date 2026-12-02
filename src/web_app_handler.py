@@ -89,14 +89,29 @@ class WebAppHandler:
             elif not self.dry_run:
 
                 def send(client: GithubClient, config: OrgConfig) -> None:
-                    # Commit traces go first, so a failure in the opt-in workflow
-                    # trace (e.g. listing the run's jobs times out) can't lose them
+                    senders: list[Callable[[], object]] = []
                     if commit_traces_enabled():
-                        client.send_commit_trace(
-                            data["workflow_run"], config.commit_workflows
+                        senders.append(
+                            lambda: client.send_commit_trace(
+                                data["workflow_run"], config.commit_workflows
+                            )
                         )
                     if workflow_traces:
-                        client.send_workflow_trace(data["workflow_run"])
+                        senders.append(
+                            lambda: client.send_workflow_trace(data["workflow_run"])
+                        )
+                    # Try each one even if another fails (e.g. listing the run's jobs
+                    # times out), so a failure in one can't lose the other trace
+                    failures: list[Exception] = []
+                    for send_trace in senders:
+                        try:
+                            send_trace()
+                        except Exception as e:
+                            failures.append(e)
+                    for extra in failures[1:]:
+                        logger.warning("Another trace failed to send: %s", extra)
+                    if failures:
+                        raise failures[0]
 
                 reason, http_code = self._send(event, data, send)
         else:

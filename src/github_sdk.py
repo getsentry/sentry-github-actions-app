@@ -501,11 +501,12 @@ def _generate_workflow_trace(
         return None
 
     repo = workflow_run["repository"]["full_name"]
-    # Deterministic, so a redelivered webhook sends a duplicate that's easy to spot.
+    # Deterministic, so a redelivered webhook sends the same trace and event ids.
     # It differs from the job traces' trace id, so they don't show up in this trace.
-    trace_id = get_uuid_from_string(
+    run_key = (
         f"workflow_run:{workflow_run['id']}run_attempt:{workflow_run['run_attempt']}"
     )
+    trace_id = get_uuid_from_string(run_key)
     span_id = trace_id[:16]
     status = GithubClient.github_status_trace_status
 
@@ -545,7 +546,7 @@ def _generate_workflow_trace(
 
     author = (workflow_run.get("head_commit") or {}).get("author") or {}
     return {
-        "event_id": get_uuid(),
+        "event_id": get_uuid_from_string(f"{run_key}:event"),
         "type": "transaction",
         "transaction": workflow_run["name"],
         "contexts": {
