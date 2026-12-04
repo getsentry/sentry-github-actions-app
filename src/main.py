@@ -25,6 +25,8 @@ def init_sentry(dsn: str, **options: Any) -> None:
         dsn=dsn,
         integrations=[
             FlaskIntegration(),
+            # 3.0 changed the defaults: `level` now sends Sentry Logs and `event_level`
+            # is off, so this keeps 2.x's errors-only events
             LoggingIntegration(level=None, event_level=logging.ERROR),
         ],
         # Set traces_sample_rate to 1.0 to capture 100%
@@ -32,6 +34,7 @@ def init_sentry(dsn: str, **options: Any) -> None:
         # We recommend adjusting this value in production.
         traces_sample_rate=1.0,
         environment=os.environ.get("FLASK_ENV", "production"),
+        # 3.0 attaches stack traces to logged messages by default, 2.x did not
         attach_stacktrace=False,
         data_collection={
             "user_info": False,
