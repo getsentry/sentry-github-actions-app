@@ -136,6 +136,30 @@ def test_trace_generation_without_head_commit(
     assert trace["user"] == {}
 
 
+@pytest.mark.parametrize(
+    "created_at",
+    [
+        # A job that passed in the first attempt, copied into a re-run of failed jobs
+        "2022-04-06T20:10:00Z",
+        # Deliveries from before GitHub sent `created_at`
+        None,
+    ],
+)
+@responses.activate
+def test_trace_generation_without_queue_time(
+    jobA_job: dict[str, Any], jobA_runs: dict[str, Any], created_at: str | None
+) -> None:
+    if created_at is None:
+        del jobA_job["created_at"]
+    else:
+        jobA_job["created_at"] = created_at
+    responses.get(jobA_job["run_url"], json=jobA_runs)
+
+    trace = GithubClient(dsn=DSN, token=TOKEN)._generate_trace(jobA_job)
+
+    assert "measurements" not in trace
+
+
 @responses.activate
 def test_trace_generation_with_failing_steps(
     failure_job: dict[str, Any], failure_runs: dict[str, Any]

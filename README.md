@@ -33,7 +33,8 @@ Here's a list of benefits you will get if you use this project:
   - Notice when `on: schedule` workflows fail which currently GitHub does not make it easy to notice
 - Create widgets and dashboards showing your CI data
   - For instance you can show: slowest jobs, most failing jobs, jobs requirying re-runs, repos consuming most CI
-  - Some of the main tags by which you can slice the data: workflow file, repo, branch, commit, job_status, pull_request, run_attempt
+  - Some of the main tags by which you can slice the data: workflow file, repo, branch, commit, job_status, pull_request, run_attempt, runner_labels
+  - Each job has a `queue_time` measurement: how long it waited for a runner, which the job's duration leaves out. For instance, chart its p95 grouped by `runner_labels`
 
 Watch this video showing the features described above:
 
@@ -84,6 +85,17 @@ commit_workflows = backend.yml, frontend.yml, acceptance.yml
 ```
 
 Then chart, for example, `p50(transaction.duration)` for `transaction.op:ci.commit event:push branch:master` (master) or `event:pull_request` (PRs). Each successful run of a listed workflow costs one GitHub API call; failed and skipped runs cost none.
+
+### Workflow traces (optional)
+
+Job traces send one transaction per job, so a workflow's jobs show up side by side rather than as one run. The app can also send one `ci.workflow` transaction per completed workflow run, with a `ci.job` span per job and a span per step under each job. Job traces keep being sent, so existing queries and dashboards don't change.
+
+To turn it on:
+
+1. Set `WORKFLOW_TRACES_ORGS` on the deployment to a comma-separated list of GitHub orgs (e.g. `getsentry`)
+2. Subscribe the GitHub App to **Workflow run** events (no new permissions needed)
+
+Each completed workflow run costs one GitHub API call. Runs with more than 100 jobs aren't traced.
 
 ## Get help
 

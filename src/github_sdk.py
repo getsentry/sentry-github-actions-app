@@ -99,6 +99,8 @@ class GithubClient:
                 # fails for required workflows (`workflow_url` 422s). Their path can end
                 # in a ref (e.g. `foo.yml@refs/heads/main`), which isn't part of the name
                 "workflow": _workflow_file(runs),
+                # e.g. `macos-15`; queue times depend on which runners a job asks for
+                "runner_labels": ",".join(job["labels"]),
             },
         }
         if runs.get("pull_requests"):
@@ -123,6 +125,13 @@ class GithubClient:
         transaction["user"] = meta["author"]
         transaction["tags"] = meta["tags"]
         transaction["contexts"]["trace"]["data"] = meta["data"]
+        # The transaction starts when a runner picks the job up, so the time the
+        # job waited for a runner is only in this measurement
+        queue_time = _queue_time_ms(job)
+        if queue_time is not None:
+            transaction["measurements"] = {
+                "queue_time": {"value": queue_time, "unit": "millisecond"}
+            }
 
         # Transactions have name, spans don't.
         transaction["contexts"]["trace"]["op"] = job["name"]
@@ -190,6 +199,21 @@ class GithubClient:
             return None
         runs = self._fetch_github(_commit_runs_url(workflow_run)).json()
         trace = _generate_commit_trace(workflow_run, runs, commit_workflows)
+        if trace:
+            return self._send_envelope(trace)
+        return None
+
+    def send_workflow_trace(
+        self, workflow_run: dict[str, Any]
+    ) -> requests.Response | None:
+        """Send one transaction for a workflow run, with a span per job and a child
+        span per step, so the whole run shows up as a single trace.
+        """
+        # A skipped run has no jobs to show, so don't spend an API call
+        if workflow_run["conclusion"] == "skipped":
+            return None
+        jobs = self._fetch_github(_run_jobs_url(workflow_run)).json()
+        trace = _generate_workflow_trace(workflow_run, jobs)
         if trace:
             return self._send_envelope(trace)
         return None
@@ -344,6 +368,20 @@ def _parse_ts(ts: str) -> datetime:
     return datetime.strptime(ts, "%Y-%m-%dT%H:%M:%SZ")
 
 
+def _queue_time_ms(job: dict[str, Any]) -> float | None:
+    # From the job being queued until a runner started it. Deliveries from before
+    # GitHub added `created_at` (Feb 2023) don't have it
+    if "created_at" not in job:
+        return None
+    queued = _parse_ts(job["started_at"]) - _parse_ts(job["created_at"])
+    # Re-running failed jobs copies the jobs that passed into the new attempt: they
+    # get the re-run's `created_at` but keep the first attempt's `started_at`, so
+    # they never waited for a runner. Relay keeps negative custom measurements.
+    if queued.total_seconds() < 0:
+        return None
+    return queued.total_seconds() * 1000
+
+
 def _commit_transaction(
     workflow_run: dict[str, Any], runs: list[dict[str, Any]]
 ) -> dict[str, Any]:
@@ -369,13 +407,7 @@ def _commit_transaction(
         "slowest_workflow": _workflow_file(slowest),
     }
     data = {"commit": f"https://github.com/{repo}/commit/{sha}"}
-    # A push to master also lists forks' PRs whose head is our master, so only keep
-    # PRs into this repo
-    pull_requests = [
-        pr
-        for pr in workflow_run.get("pull_requests") or []
-        if pr["base"]["repo"]["url"] == f"{GITHUB_API_URL}/repos/{repo}"
-    ]
+    pull_requests = _pull_requests(workflow_run)
     if pull_requests:
         pr_number = pull_requests[0]["number"]
         tags["pull_request"] = pr_number
@@ -420,6 +452,124 @@ def _commit_transaction(
             }
             for run in sorted(runs, key=lambda run: run["run_started_at"])
         ],
+    }
+
+
+def _pull_requests(workflow_run: dict[str, Any]) -> list[dict[str, Any]]:
+    # A push to master also lists forks' PRs whose head is our master, so only keep
+    # PRs into this repo
+    repo = workflow_run["repository"]["full_name"]
+    return [
+        pr
+        for pr in workflow_run.get("pull_requests") or []
+        if pr["base"]["repo"]["url"] == f"{GITHUB_API_URL}/repos/{repo}"
+    ]
+
+
+WORKFLOW_OP = "ci.workflow"
+JOB_OP = "ci.job"
+# One page of jobs; a run with more jobs than this is skipped rather than spending
+# more of the installation's API budget on it
+JOBS_PER_PAGE = 100
+
+
+def _run_jobs_url(workflow_run: dict[str, Any]) -> str:
+    repo = workflow_run["repository"]["full_name"]
+    # By default this lists the latest attempt of each job
+    return (
+        f"{GITHUB_API_URL}/repos/{repo}/actions/runs/{workflow_run['id']}/jobs"
+        f"?per_page={JOBS_PER_PAGE}"
+    )
+
+
+def _generate_workflow_trace(
+    workflow_run: dict[str, Any], jobs_response: dict[str, Any]
+) -> dict[str, Any] | None:
+    jobs: list[dict[str, Any]] = jobs_response.get("jobs", [])
+    if jobs_response.get("total_count", len(jobs)) > len(jobs):
+        logging.warning(
+            "Not tracing workflow run %s, it has more than %s jobs",
+            workflow_run["id"],
+            JOBS_PER_PAGE,
+        )
+        return None
+    # Skipped jobs never ran, so they have no steps (the job traces skip them too)
+    jobs = [
+        job for job in jobs if job["conclusion"] != "skipped" and job["completed_at"]
+    ]
+    if not jobs:
+        return None
+
+    repo = workflow_run["repository"]["full_name"]
+    # Deterministic, so a redelivered webhook sends the same trace and event ids.
+    # It differs from the job traces' trace id, so they don't show up in this trace.
+    run_key = (
+        f"workflow_run:{workflow_run['id']}run_attempt:{workflow_run['run_attempt']}"
+    )
+    trace_id = get_uuid_from_string(run_key)
+    span_id = trace_id[:16]
+    status = GithubClient.github_status_trace_status
+
+    spans: list[dict[str, Any]] = []
+    for job in jobs:
+        job_span_id = get_uuid()[:16]
+        spans.append(
+            {
+                "op": JOB_OP,
+                "description": job["name"],
+                "parent_span_id": span_id,
+                "span_id": job_span_id,
+                "trace_id": trace_id,
+                "start_timestamp": job["started_at"],
+                "timestamp": job["completed_at"],
+                "status": status.get(job["conclusion"], "unimplemented"),
+                "data": {"job": job["html_url"], "conclusion": job["conclusion"]},
+            }
+        )
+        spans.extend(_generate_spans(job["steps"], job_span_id, trace_id))
+
+    tags: dict[str, Any] = {
+        "repo": repo,
+        "branch": workflow_run["head_branch"],
+        "commit": workflow_run["head_sha"],
+        "event": workflow_run["event"],
+        "workflow": _workflow_file(workflow_run),
+        "run_attempt": workflow_run["run_attempt"],
+        "workflow_status": workflow_run["conclusion"],
+    }
+    data = {"run": workflow_run["html_url"]}
+    pull_requests = _pull_requests(workflow_run)
+    if pull_requests:
+        pr_number = pull_requests[0]["number"]
+        tags["pull_request"] = pr_number
+        data["pr"] = f"https://github.com/{repo}/pull/{pr_number}"
+
+    author = (workflow_run.get("head_commit") or {}).get("author") or {}
+    return {
+        "event_id": get_uuid_from_string(f"{run_key}:event"),
+        "type": "transaction",
+        "transaction": workflow_run["name"],
+        "contexts": {
+            "trace": {
+                "op": WORKFLOW_OP,
+                "description": workflow_run["name"],
+                "span_id": span_id,
+                "trace_id": trace_id,
+                "type": "trace",
+                "status": status.get(workflow_run["conclusion"], "unimplemented"),
+                "data": data,
+            },
+        },
+        "user": author,
+        "tags": tags,
+        # A re-run keeps the jobs that passed before, which started before this attempt
+        "start_timestamp": min(
+            [workflow_run["run_started_at"]] + [job["started_at"] for job in jobs]
+        ),
+        "timestamp": max(
+            [workflow_run["updated_at"]] + [job["completed_at"] for job in jobs]
+        ),
+        "spans": spans,
     }
 
 
