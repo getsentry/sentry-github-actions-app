@@ -30,7 +30,7 @@ RUN uv sync --locked --no-dev --no-cache
 # Distroless has glibc and the C++ runtime that grpcio needs, but no shell or
 # package manager, so far fewer OS packages to carry vulnerabilities.
 # The nonroot tag runs as an unprivileged user; the app doesn't write to disk.
-FROM gcr.io/distroless/cc-debian13:nonroot@sha256:29ee70762214fe8190cea04ef1c0a84a8365879e047ce8f911ae5a5ab2355fa2
+FROM gcr.io/distroless/cc-debian13:nonroot@sha256:46bae1955087b0be4992274c775bbc94896c664fad4a45c0ab0cbbb6d4cf47ea
 # Send output to Cloud Run logs right away instead of buffering it.
 ENV PYTHONUNBUFFERED=1
 # Cloud Run sets PORT. Without --bind, gunicorn listens on 0.0.0.0:$PORT.
