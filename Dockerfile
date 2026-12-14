@@ -4,10 +4,10 @@
 
 # Dependabot only updates images in FROM lines, not in COPY --from, so uv gets
 # its own stage.
-FROM ghcr.io/astral-sh/uv:0.13.10@sha256:a3ea1357342c1a4bf9a0c53a3deb1b55379aefa037338d8113d5771efa01774f AS uv
+FROM ghcr.io/astral-sh/uv:0.13.14@sha256:c27ad011934a5ce853963fef628d402706dac38f6621bf9ccdae416e8fb225e8 AS uv
 
 # Build stage
-FROM debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2 AS builder
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS builder
 COPY --from=uv /uv /bin/
 # Compile bytecode for faster startup, and copy files out of uv's cache so the
 # virtualenv can be copied to the execution stage
@@ -30,7 +30,7 @@ RUN uv sync --locked --no-dev --no-cache
 # Distroless has glibc and the C++ runtime that grpcio needs, but no shell or
 # package manager, so far fewer OS packages to carry vulnerabilities.
 # The nonroot tag runs as an unprivileged user; the app doesn't write to disk.
-FROM gcr.io/distroless/cc-debian13:nonroot@sha256:46bae1955087b0be4992274c775bbc94896c664fad4a45c0ab0cbbb6d4cf47ea
+FROM gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd
 # Send output to Cloud Run logs right away instead of buffering it.
 ENV PYTHONUNBUFFERED=1
 # Cloud Run sets PORT. Without --bind, gunicorn listens on 0.0.0.0:$PORT.
