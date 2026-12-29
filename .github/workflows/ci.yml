@@ -97,8 +97,9 @@ jobs:
           persist-credentials: false
 
       # Third-party, so pin it to a commit that a moved tag can't change
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
+          version: "0.14.0"
           python-version: "3.15"
 
       - name: Set up
@@ -107,7 +108,7 @@ jobs:
 
       - name: Run tests
         run: |
-          uv run pytest
+          uv run --locked pytest
 
   typing:
     name: Type checks
@@ -120,8 +121,9 @@ jobs:
           persist-credentials: false
 
       # Third-party, so pin it to a commit that a moved tag can't change
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
+          version: "0.14.0"
           python-version: "3.15"
 
       - name: Set up
@@ -130,7 +132,7 @@ jobs:
 
       - name: Run mypy
         run: |
-          uv run mypy
+          uv run --locked mypy
 
   pre-commit-checks:
     name: Pre-commit checks
@@ -143,8 +145,9 @@ jobs:
           persist-credentials: false
 
       # Third-party, so pin it to a commit that a moved tag can't change
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
+          version: "0.14.0"
           python-version: "3.15"
 
       - name: Set up
@@ -161,7 +164,7 @@ jobs:
 
       - name: Run hooks
         run: |
-          uv run prek run --all-files
+          uv run --locked prek run --all-files
 
   # The one check the branch ruleset requires, so adding or renaming a job above
   # only means updating this list. It runs even when a job fails, and fails unless
