@@ -12,6 +12,7 @@ from flask import jsonify
 from flask import request
 from flask import Response
 from sentry_sdk import capture_exception
+from sentry_sdk import traces
 from sentry_sdk.integrations.flask import FlaskIntegration
 from sentry_sdk.integrations.logging import LoggingIntegration
 
@@ -24,7 +25,11 @@ def init_sentry(dsn: str, **options: Any) -> None:
     sentry_sdk.init(
         dsn=dsn,
         integrations=[
-            FlaskIntegration(),
+            # Anyone can POST to the app. The integration's own request span starts
+            # before the signature check and can't be dropped after it, so a flood of
+            # unsigned requests would use up the app's Sentry quota. The route starts
+            # one for signed webhooks instead.
+            FlaskIntegration(http_methods_to_capture=()),
             LoggingIntegration(level=None, event_level=logging.ERROR),
         ],
         # Set traces_sample_rate to 1.0 to capture 100%
@@ -99,16 +104,35 @@ def create_app() -> Flask:
                 "The secret you are using on your Github webhook does not match this app's secret.",
             )
 
-        # Top-level crash preventing try block
-        try:
-            reason, http_code = handler.handle_event(
-                request.get_json(), request.headers
-            )
-            return jsonify({"reason": reason}), http_code
-        except Exception as e:
-            logger.exception(e)
-            capture_exception(e)
-            return jsonify({"reason": "There was an error."}), 500
+        # The integration doesn't start a trace per request without its request span
+        traces.new_trace()
+        with traces.start_span(
+            name="/",
+            attributes={
+                "sentry.op": "http.server",
+                "sentry.segment.name.source": "route",
+                "http.request.method": request.method,
+                "http.route": "/",
+                **{
+                    f"http.request.header.{header.lower()}": [request.headers[header]]
+                    for header in ("X-GitHub-Event", "X-GitHub-Delivery")
+                    if header in request.headers
+                },
+            },
+            parent_span=None,
+        ) as span:
+            # Top-level crash preventing try block
+            try:
+                reason, http_code = handler.handle_event(
+                    request.get_json(), request.headers
+                )
+            except Exception as e:
+                logger.exception(e)
+                capture_exception(e)
+                reason, http_code = "There was an error.", 500
+            span.status = "error" if http_code >= 400 else "ok"
+            span.set_attribute("http.response.status_code", http_code)
+        return jsonify({"reason": reason}), http_code
 
     if os.environ.get("FLASK_ENV") == "development":
 
